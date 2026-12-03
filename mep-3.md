@@ -1,7 +1,7 @@
 # MEP-3: Session & Scenario Handoff
 
 - **Status:** Draft v0 (2026-12-03, synced to reference implementation; open for review)
-- **Scope:** Local-only, authenticated, capability-gated NDJSON control and scenario handoff protocol (`focus`, `quit`, `load_replay` / `replay@frame` + takeover, `load_savestate`, `start_match`, `join_room`, `set_online`, `resume` tokens, and clean-room conformance test vectors).
+- **Scope:** Local-only, authenticated, capability-gated NDJSON control, private session notifications (`event`), and scenario handoff protocol (`focus`, `quit`, `load_replay` / `replay@frame` + takeover, `load_savestate`, `start_match`, `join_room`, `set_online`, `resume` tokens, and clean-room conformance test vectors).
 
 ## 1. Problem
 
@@ -18,9 +18,12 @@ capability checks and resume tokens). Any launcher, tournament runner, replay
 browser, or coaching tool speaks `MEP-3` once; any compliant host accepts it
 under its own security policy.
 
-Read-only game telemetry (`session`, `online`, `match`, `replay`, one-shot
+Public read-only game telemetry (`session`, `online`, `match`, `replay`, one-shot
 events) is intentionally **out of scope** for `MEP-3` and belongs in `MEP-2`
-(Melee Game Status Protocol).
+(Melee Game Status Protocol). By contrast, sensitive launcher-only notifications
+(private invite/room codes, device sign-in codes/URLs, planned `restarting`
+handoff notices) MUST NOT be broadcast on public `MEP-2` and instead use
+authenticated `MEP-3` `event` frames.
 
 ## 2. Design Principles
 
@@ -61,7 +64,7 @@ For concise loopback TCP tooling, parsers MAY also accept the shorthand form
 Connection rules:
 - **Unix sockets:** Path MUST be absolute, and the socket file MUST have mode `0600` inside a `0700` directory.
 - **TCP:** Host MUST be loopback (`127.0.0.0/8` or `::1`) with a non-zero port. Peers MUST reject `0.0.0.0`, LAN IPs, hostnames, or port `0`.
-- Upon connecting, the host sends its `hello` message containing `token`, `client`, and `capabilities`. The controller verifies `token` in constant time and sends its own `hello` back before dispatching `command` messages.
+- Upon connecting, the host sends its `hello` message containing `token`, `client`, `capabilities`, and optional `pid`. The controller verifies `token` in constant time and sends its own `hello` back before dispatching `command` messages.
 
 ### 3.3 Local Runtime Descriptor (Secondary, Attach-to-Running-Host)
 
@@ -96,9 +99,9 @@ Hosts MUST remove their descriptor file and socket file on clean exit. Controlle
 ## 4. Wire Format and Lifecycle
 
 - **Framing:** UTF-8 NDJSON — one compact JSON object terminated by a single `\n` (LF), **max 16,384 bytes (16 KiB)** per line (excluding `\n`), matching `MEP-2`. Writers MUST NOT emit raw newlines or embedded NUL (`\u0000`) bytes. Decoders MUST reject lines exceeding 16 KiB, invalid UTF-8, or embedded NUL bytes.
-- **Versioned envelope:** Every `MEP-3` v1 frame MUST include `"schema": "mep.handoff/1"` and `"type": "hello" | "command" | "ack"`. Decoders MUST fail closed on missing or unrecognized `schema` values.
+- **Versioned envelope:** Every `MEP-3` v1 frame MUST include `"schema": "mep.handoff/1"` and `"type": "hello" | "command" | "ack" | "event"`. Decoders MUST fail closed on missing or unrecognized `schema` values.
 - **Mandatory mutual `hello` handshake:**
-  1. Each peer MUST send `hello` as its first frame with `"protocol_version": 1`, `"token"`, `"client"`, and `"capabilities"`.
+  1. Each peer MUST send `hello` as its first frame with `"protocol_version": 1`, `"token"`, `"client"`, `"capabilities"`, and optional `"pid"` (`u32`, omitted when unavailable).
   2. In host-listening mode (Section 3.3), the connecting controller sends `hello` first and the host verifies `token` before replying with its own `hello`, ensuring the host never discloses its bearer token to unauthenticated local probes.
   3. The receiving peer MUST verify `protocol_version == 1` and verify `token` in constant time.
   4. If a controller sends a `hello` with an invalid token, or sends a `command` before completing an authenticated `hello`, the host MUST reply with an `ack` having `ok: false, code: "unauthorized"` and close the connection.
@@ -108,6 +111,7 @@ Hosts MUST remove their descriptor file and socket file on clean exit. Controlle
   3. Decoders MUST preserve unknown `action.kind` values during parsing so hosts can inspect `need` first and return a structured `unsupported_need` acknowledgement instead of dropping the connection.
   4. Every validated command MUST receive an `ack` carrying the same correlation `id`.
 - **Resume tokens:** A host MAY include an opaque `resume_token` string (max 1,024 bytes) in a successful `ack` (for example after `join_room`, `start_match`, or before a planned profile switch / restart). A controller can later send a `resume` action with that token to restore the session. Resume tokens are host-issued and opaque; controllers MUST NOT parse them, and hosts MUST reject expired, unrecognized, or tampered tokens with `not_found` or `rejected`.
+- **Private host-to-controller `event` notifications:** After mutual authentication completes, a host MAY emit one-way `event` frames (`type: "event"`) to authenticated controllers for private launcher-only session updates (such as private invite/room codes, device sign-in codes/URLs, or `restarting` handoff notices). Hosts MUST NEVER send `event` frames to unauthenticated peers. Because `event` frames are asynchronous, controllers MUST tolerate `event` frames arriving interleaved before a pending command's `ack`.
 
 ## 5. Message Catalog
 
@@ -130,11 +134,15 @@ Hosts MUST remove their descriptor file and socket file on clean exit. Controlle
     "join_room",
     "resume",
     "set_online"
-  ]
+  ],
+  "pid": 48120
 }
 ```
 
-Standard capability keys (extensible lowercase strings; vendor/experimental extensions SHOULD use a reverse-domain prefix such as `org.example.feature`):
+Optional field:
+- `pid` (optional `u32`, omitted when absent): OS process ID of the sending peer. Outbound `MEP3_HANDOFF` hosts SHOULD include `pid` so parent launchers can correlate the authenticated handoff stream with the spawned host process.
+
+Standard capability keys (extensible lowercase strings; vendor/client extensions SHOULD use `x.<vendor>.*` namespacing — see Section 5.5):
 - `"focus"` — bring the host window to the foreground.
 - `"quit"` — request graceful host shutdown.
 - `"load_replay"` — load a local replay file (`.slp` or host-supported format), optionally seeking to `start_frame`.
@@ -221,6 +229,34 @@ Standard `code` values:
 
 Invariant: `ok == true` if and only if `code == "ok"`. Decoders MUST reject inconsistent `ack` frames (such as `ok: true` with `code: "rejected"`).
 
+### 5.4 `event` (Host -> Authenticated Controller)
+
+One-way host-to-controller notifications for private launcher-only session updates that MUST NOT be broadcast on public `MEP-2` streams:
+
+```json
+{
+  "schema": "mep.handoff/1",
+  "type": "event",
+  "event": "restarting",
+  "data": { "resume_token": "rt_0194f2a8c9d0" }
+}
+```
+
+Fields:
+- `event` (string, required): non-empty printable non-whitespace ASCII event kind (`0x21..=0x7E`, max 128 bytes). Well-known examples include private invite/room code updates (e.g. `"room_invite"`), interactive device sign-in prompts (e.g. `"device_auth"` with verification code/URL), and `"restarting"` handoff notices. Vendor/client-specific event kinds SHOULD use `x.<vendor>.*` namespacing (see Section 5.5).
+- `data` (JSON value, optional, default `{}`): structured payload associated with the event.
+
+Hosts MUST ONLY emit `event` frames to controllers that have completed the authenticated `hello` handshake. Controllers MUST tolerate `event` frames arriving asynchronously, including interleaved while waiting for a command `ack`.
+
+### 5.5 Custom Extensions (`x.<vendor>.*`)
+
+Core `MEP-3` capabilities, actions, and events stay small, universal, and strictly typed for features shared by two or more independent implementations. Vendor- or client-specific control actions and private notifications MAY share the same authenticated `MEP-3` connection using `x.<vendor>.*` namespacing (for example `x.example.ranked` or `x.vendor.feature` for capability keys, custom `action.kind` values, or private `event` kinds):
+
+- Custom commands MUST declare their `x.<vendor>.*` capability key in `need` so hosts that do not support the extension fail closed with `code: "unsupported_need"` and zero side effects.
+- Controllers MUST ignore unknown `x.*` `event` frames that they do not recognize.
+- `MEP-3` remains a low-frequency session and control plane, not a 60 Hz frame bus or memory debugger.
+- Proven `x.<vendor>.*` extensions may graduate into core `MEP-3` once adopted by two or more independent implementations.
+
 ## 6. Threat Model
 
 - **Local-only transport boundary:** `MEP-3` MUST NEVER listen on non-loopback network interfaces (`0.0.0.0`, `::`, or LAN IPs). POSIX sockets and descriptor files MUST use mode `0600` inside a `0700` per-user directory so other local OS users cannot connect or read the session token.
@@ -284,6 +320,14 @@ Every compliant `MEP-3` parser MUST accept the following valid single-line NDJSO
     ```json
     {"schema":"mep.handoff/1","type":"command","id":"cmd-99","need":["org.example.future"],"action":{"kind":"future_scenario","param":42}}
     ```
+13. **`hello` with optional `pid` (outbound host handshake):**
+    ```json
+    {"schema":"mep.handoff/1","type":"hello","protocol_version":1,"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","client":{"name":"example-host","version":"1.0.0"},"capabilities":["focus","quit"],"pid":48120}
+    ```
+14. **`event` (host -> authenticated controller private session update):**
+    ```json
+    {"schema":"mep.handoff/1","type":"event","event":"restarting","data":{"resume_token":"rt_0194f2a8c9d0"}}
+    ```
 
 Every compliant `MEP-3` implementation MUST reject (fail closed) the following cases:
 
@@ -307,6 +351,10 @@ Every compliant `MEP-3` implementation MUST reject (fail closed) the following c
 6. **Non-loopback endpoint in `MEP3_HANDOFF` or descriptor:** e.g. `tcp://192.168.1.50:9000#<token>` or `0.0.0.0:9000:<token>` MUST be rejected.
 7. **Unauthorized session token:** A controller presenting a mismatched token in `hello` MUST receive `ack` with `code: "unauthorized"` and be disconnected without executing any command.
 8. **Unsupported `need` capability:** A command listing a capability not advertised by the host MUST receive `ack` with `code: "unsupported_need"` without executing `action`.
+9. **Empty or whitespace `event` kind:**
+   ```json
+   {"schema":"mep.handoff/1","type":"event","event":"bad event","data":{}}
+   ```
 
 ## 8. Open Questions for Peer Review
 

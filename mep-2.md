@@ -1,6 +1,6 @@
 # MEP-2: Melee Game Status Protocol
 
-- **Status:** Draft v0 (2026-12-02, synced to reference implementation; open for review)
+- **Status:** Draft v0 (2026-12-03, synced to reference implementation; open for review)
 - **Scope:** Local, read-only NDJSON status stream (discovery, framing, state topics, one-shot events, privacy rules, and clean-room conformance vectors).
 
 ## 1. Problem
@@ -221,6 +221,14 @@ Standard event names:
 - `match_ended`: carries final `match` snapshot (or `null`), `winners` (1-based winning ports; empty on draw/no-contest), and `end_reason` (`"stocks"` | `"time"` | `"lras"` | `"disconnect"` | `"unknown"`).
 - `replay_saved`: `{ "path": "/path/to/game.slp" }`.
 - `restarting`: `{}` (host is shutting down to re-exec; observers may keep watching the registry for the replacement PID).
+
+### 5.7 Custom Extensions (`x.<vendor>.*`)
+
+Core `MEP-2` topics and events stay small, universal, and strictly typed for features shared by two or more independent implementations. Vendor- or client-specific read-only state MAY share the same `MEP-2` stream using `x.<vendor>.*` namespacing (for example `topic: "x.example.ranked"` or `event` `name: "x.vendor.feature"`):
+
+- Generic observers MUST ignore unknown `x.*` topics and events without error (preserving forward compatibility).
+- Extensions MUST still obey `MEP-2` privacy rules: hosts MUST NOT emit secrets, auth tokens, OAuth/device sign-in URLs/codes, or private invite/room codes on public `MEP-2` streams (use authenticated `MEP-3` `event` frames instead).
+- Proven `x.<vendor>.*` extensions may graduate into core `MEP-2` once adopted by two or more independent implementations.
 
 ## 6. Threat Model
 
