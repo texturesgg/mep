@@ -26,7 +26,7 @@ Specifying these boundaries independently of any single client or catalog allows
 | --- | --- | --- | --- |
 | [MEP-1](./mep-1.md) | Asset Packs & Cosmetic Safety | Draft v0 | `pack.json` manifest (`replace` and RFC 8878 Zstd `patch` modes), fail-closed Tier A/B `.dat` cosmetic-safety rules, and zero-copyright `.mep1` SHA-256 fingerprint bundles. |
 | [MEP-2](./mep-2.md) | Game Status Protocol | Draft v0 | Read-only local NDJSON status stream (Unix socket, loopback TCP, or named pipe, plus optional localhost SSE/WebSocket bridge) for overlays, Discord RPC, and tournament tools. |
-| MEP-3 | Session & Scenario Handoff | Planned | Trust-gated handoff payloads (`room`, `match`, `replay@frame`, `savestate`) with `need` capability keys and resume tokens. |
+| [MEP-3](./mep-3.md) | Session & Scenario Handoff | Draft v0 | Local-only, token-authenticated NDJSON control & handoff protocol (`focus`, `quit`, `load_replay` / `replay@frame` + takeover, `load_savestate`, `start_match`, `join_room`, `set_online`) with fail-closed `need` capability keys and `resume_token` support. |
 | MEP-4 | Match Identity & Replay Extension | Planned | Canonical simulation identity digest and extensible replay metadata designed to complement `.slp`. |
 
 ## Specification Lifecycle
@@ -45,6 +45,7 @@ Each active draft is backed by an optional, MIT-licensed reference implementatio
 | --- | --- | --- |
 | MEP-1 | [`melee-pack`](https://github.com/texturesgg/melee-pack) ([crates.io](https://crates.io/crates/melee-pack)), [`tgg-hsd`](https://github.com/texturesgg/tgg-hsd) ([crates.io](https://crates.io/crates/tgg-hsd)) | Rust, C99, Python, WebAssembly |
 | MEP-2 | [`melee-status`](https://github.com/texturesgg/melee-status) ([crates.io](https://crates.io/crates/melee-status)) | Rust, C99/C++17, CLI / OBS SSE bridge |
+| MEP-3 | [`melee-handoff`](https://github.com/texturesgg/melee-handoff) ([crates.io](https://crates.io/crates/melee-handoff)) | Rust, C99/C++17 |
 
 ## Feedback & Contributing
 
